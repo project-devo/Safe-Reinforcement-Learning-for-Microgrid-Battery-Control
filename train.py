@@ -102,18 +102,19 @@ def main():
     parser.add_argument("--timesteps", type=int, default=300_000, help="Training timesteps per agent per seed")
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
     parser.add_argument("--log-every", type=int, default=1000)
+    parser.add_argument("--agents", nargs="+", default=["safe", "unsafe"], choices=["safe", "unsafe"])
     parser.add_argument("--workers", type=int, default=os.cpu_count())
     args = parser.parse_args()
 
-    jobs = [(shield, args.timesteps, s, args.log_every) for s in args.seeds for shield in (True, False)]
-    print(f"Training {len(jobs)} runs ({len(args.seeds)} seeds x safe/unsafe, "
+    jobs = [(tag == "safe", args.timesteps, s, args.log_every) for s in args.seeds for tag in args.agents]
+    print(f"Training {len(jobs)} runs ({len(args.seeds)} seeds x {'/'.join(args.agents)}, "
           f"{args.timesteps} steps each) on {args.workers} workers...")
     with Pool(min(args.workers, len(jobs))) as pool:
         pool.map(train_one, jobs)
 
     # the dashboards load a single model -> expose the first seed under the old names
     first = args.seeds[0]
-    for tag in ("safe", "unsafe"):
+    for tag in args.agents:
         shutil.copy(model_path(tag, first), os.path.join(MODELS_DIR, f"ppo_{tag}.zip"))
 
     print("\nDone. Now run: python plot_training.py && python evaluate.py")

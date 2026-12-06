@@ -16,6 +16,7 @@ Observation:   [soc, solar/5, demand/6, sin(hour), cos(hour), price/peak_price]
 Reward:        -(grid energy cost at the ToU price)
                -(battery degradation cost = Rs per kWh of throughput)
                -(safety penalty, only when the shield is turned OFF)
+               -(small intervention penalty |proposed - executed|, shield ON only)
 
 Why the degradation term? Every kWh pushed through a Li-ion battery wears it a
 little. Without this term the agent happily does a full cycle every day even
@@ -40,6 +41,11 @@ class EnvConfig:
     degradation_cost_per_kwh: float = 1.0   # Rs per kWh of battery throughput (charge + discharge)
     unsafe_penalty: float = 50.0            # penalty per step spent outside HARD SOC limits (shield OFF only)
     use_safety_shield: bool = True          # <-- THE key switch for "safe RL" vs "plain RL"
+    # Shaping term for the shielded agent: penalty (Rs) per unit of |proposed - executed| action.
+    # Without it, a proposal the shield clips has NO effect on reward, so PPO gets no gradient and
+    # can get stuck "always asking to discharge" while SOC sits on the shield floor. It is NOT part
+    # of the reported cost metrics.
+    intervention_penalty: float = 5.0
     initial_soc: float = 0.5
     battery: BatteryParams = field(default_factory=BatteryParams)
 
@@ -139,6 +145,8 @@ class MicrogridEnv(gym.Env):
         reward = -cost
         if violation and not self.config.use_safety_shield:
             reward -= self.config.unsafe_penalty
+        if was_clipped:
+            reward -= self.config.intervention_penalty * abs(proposed - action)
 
         self.history.append({
             "step": i,

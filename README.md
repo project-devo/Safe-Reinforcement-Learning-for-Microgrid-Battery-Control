@@ -327,6 +327,76 @@ The comparison can be used to study:
 
 ---
 
+## 📊 Results (5 seeds × 300k steps, 5 unseen test weeks)
+
+Setup: 10 kWh / 3 kW battery, ToU tariff **4 / 8 / 12 Rs/kWh** (off-peak 22–06h /
+normal / peak 17–22h), degradation cost **1 Rs per kWh of throughput**, hard SOC
+limits **10%–95%**, shield limits **15%–90%**. All numbers are per 7-day week,
+averaged over 5 unseen test weeks; RL rows are mean ± std over 5 training seeds.
+
+### 1. Training-time safety (the main claim)
+
+![training violations](results/training_violations.png)
+
+| Agent | Hard-limit violations during 300k training steps | Unsafe actions proposed by the policy |
+|---|---|---|
+| **Safe RL (shield ON)**  | **0 ± 0** | 121,828 ± 13,187 (all intercepted) |
+| Plain RL (shield OFF)    | 5,732 ± 400 | 5,732 ± 400 |
+
+The shielded agent proposes over a hundred thousand unsafe actions while learning,
+and **none of them reaches the battery**. The plain agent learns to avoid the
+penalty only after thousands of real violations. On a real battery, those would
+have been thousands of over-charge or deep-discharge events.
+
+### 2. Cost vs strong baselines
+
+![comparison](results/comparison.png)
+
+| Controller | Weekly cost (Rs) | Violations | Cycles/day | Gap to optimal | Savings captured* |
+|---|---|---|---|---|---|
+| No battery                      | 1843.1 | 0 | 0.00 | 43.4% | 0% |
+| Random (shield OFF)             | 2298.7 | 58.4 | 1.41 | 78.9% | −81.8% |
+| Plain RL (shield OFF)           | 1568.5 ± 34.3 | 0 | 0.67 | 22.0% | 49.3 ± 6.2% |
+| Rule-based heuristic (shielded) | 1352.5 | 0 | 1.06 | 5.2% | 87.9% |
+| **Safe RL (shield ON)**         | **1394.6 ± 22.8** | **0** | 0.92 | **8.5%** | **80.4 ± 4.1%** |
+| Optimal DP (perfect foresight)  | 1285.4 | 0 | 1.39 | 0% | 100% |
+
+\* Savings captured = (cost_no_battery − cost) / (cost_no_battery − cost_DP).
+
+**Takeaways (stated honestly):**
+
+* The safe RL agent is **within 8.5% of the optimal DP cost** and captures **~80% of
+  the achievable savings**, with zero violations, using no forecast at all (DP knows
+  the whole week in advance).
+* Safe RL beats Plain RL clearly (1395 vs 1569 Rs/week) and is far more consistent
+  across seeds. The shield removes the need to learn the safety boundary by trial and
+  error, so the agent can focus on the economics.
+* A well-tuned **rule-based heuristic is still slightly better (5.2% gap)** in this
+  simple synthetic setting. RL does not beat good domain rules here. Its advantage is
+  that nobody had to hand-tune it, and that it can adapt to new tariffs or loads by
+  retraining.
+
+### 3. Time-of-Use behaviour and degradation
+
+![ToU behaviour](results/tou_behaviour.png)
+
+The safe agent learned to **fill the battery from midday solar, hold it until the
+12 Rs evening peak, and empty it during 17–22h**. Because of the degradation cost it
+does **not** do the extra night-time grid-charge cycle that DP uses for the morning
+peak, since that cycle saves very little after the wear cost. As a result it averages
+**0.92 equivalent full cycles/day vs 1.39 for DP**.
+
+### Note on shield + learning
+
+With a hard shield alone, 3 of 5 seeds got stuck. They learned "always ask to
+discharge", the shield clipped that request to ~0 at the 15% floor, and since a
+clipped action has no effect on the reward, PPO got no gradient to escape. Adding a
+small training-only penalty proportional to `|proposed − executed|`
+(`intervention_penalty = 5`) fixed this: all 5 seeds converge. The penalty is not
+included in any reported cost.
+
+---
+
 ## 🛡️ Why Use a Safety Shield?
 
 A reinforcement learning agent may initially produce actions that are not physically valid.
@@ -334,16 +404,15 @@ A reinforcement learning agent may initially produce actions that are not physic
 For example:
 
 ```text
-Battery SOC = 95%
-
-RL Agent Action → Charge
+Battery SOC = 89%,  RL Agent Action → Charge hard
 
 Without Shield:
-SOC → beyond allowed limit ❌
+SOC → beyond 95% hard limit ❌
 
-With Shield:
-Action is reduced / clipped ✅
-SOC remains within safe range
+With Shield (margin):
+Action is clipped so SOC stops at 90% ✅
+→ 5% buffer below the 95% hard limit, so round-off
+  or model error can never cause a violation
 ```
 
 The important property of the safety layer is that it operates **independently of how well the RL policy has learned**.
