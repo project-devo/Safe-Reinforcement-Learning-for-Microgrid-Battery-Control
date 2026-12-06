@@ -114,6 +114,7 @@ Safe-Reinforcement-Learning-for-Microgrid-Battery-Control/
 ├── plot_training.py
 ├── evaluate.py
 ├── dashboard.py
+├── .streamlit/config.toml       # dashboard theme
 ├── build_dashboard.py
 ├── dashboard_template.html
 ├── dashboard.html
@@ -272,6 +273,16 @@ streamlit run dashboard.py
 ```
 
 The dashboard can be used to demonstrate the project during a **viva or project presentation**.
+
+* **Sidebar parameters** (controller, model seed, test-week seed, horizon, ToU prices,
+  degradation cost, shield window, initial SOC) **re-run the simulation**, so the
+  curves change shape. The RL models were trained with the default values, so changing
+  them shows how well the trained policy generalises.
+* **Inspect hour t slider**: each chart is drawn solid up to hour t and faded after it,
+  with a cursor and markers at t. The second row of tiles shows that hour's SOC,
+  proposed vs executed action, tariff, grid import and cost so far.
+* **Tabs**: time series (SOC with hard/shield limits, power flows, cumulative cost vs
+  other controllers), hour-of-day profile, a step-by-step log, and training results.
 
 ---
 
