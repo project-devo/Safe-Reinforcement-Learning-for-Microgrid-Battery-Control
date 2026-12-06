@@ -5,114 +5,158 @@ A small, fully custom Gymnasium environment simulating a home/building with:
   - solar panels (variable, weather-dependent generation)
   - a battery (the thing the RL agent controls)
   - a household demand profile
-  - a grid connection (buys any shortfall, at a price)
+  - a grid connection that sells electricity at a Time-of-Use (ToU) tariff
 
 This plays the same role that the OpenModelica-FMU simulation + OMG wrapper
 play in the original research repo -- except it's plain Python, so you can
 read every line and explain it in your viva.
 
 Action space:  Box(-1, 1) -> -1 = discharge battery fully, +1 = charge fully
-Observation:   [soc, solar_kw, demand_kw, sin(hour), cos(hour)]
-Reward:        -(cost of electricity bought from the grid) - (safety penalty,
-                only relevant when the shield is turned OFF)
+Observation:   [soc, solar/5, demand/6, sin(hour), cos(hour), price/peak_price]
+Reward:        -(grid energy cost at the ToU price)
+               -(battery degradation cost = Rs per kWh of throughput)
+               -(safety penalty, only when the shield is turned OFF)
+
+Why the degradation term? Every kWh pushed through a Li-ion battery wears it a
+little. Without this term the agent happily does a full cycle every day even
+when the price spread doesn't justify it. With it, the agent only cycles when
+the ToU saving beats the wear cost.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import numpy as np
 import gymnasium as gym
 from gymnasium import spaces
 
-from safety_shield import BatteryParams, shield_action
-from data_utils import generate_synthetic_profile
+from safety_shield import BatteryParams, shield_action, predict_next_soc, is_hard_violation, soc_change_to_action
+from data_utils import generate_synthetic_profile, TOU_PEAK_PRICE
+
+SOLAR_SCALE = 5.0
+DEMAND_SCALE = 6.0
 
 
 @dataclass
 class EnvConfig:
-    grid_price_per_kwh: float = 8.0     # e.g. Rs/kWh — tune to your currency
-    unsafe_penalty: float = 50.0        # big penalty per step spent outside safe SOC (only if shield disabled)
-    use_safety_shield: bool = True      # <-- THE key switch for "safe RL" vs "plain RL"
-    battery: BatteryParams = None
-
-    def __post_init__(self):
-        if self.battery is None:
-            self.battery = BatteryParams()
+    degradation_cost_per_kwh: float = 1.0   # Rs per kWh of battery throughput (charge + discharge)
+    unsafe_penalty: float = 50.0            # penalty per step spent outside HARD SOC limits (shield OFF only)
+    use_safety_shield: bool = True          # <-- THE key switch for "safe RL" vs "plain RL"
+    initial_soc: float = 0.5
+    battery: BatteryParams = field(default_factory=BatteryParams)
 
 
 class MicrogridEnv(gym.Env):
+    """
+    If `randomize_days` is set, every reset() draws a FRESH synthetic profile of
+    that many days (used for training, so the agent learns a general policy
+    instead of memorising one fixed month). Otherwise the given profile_df is
+    replayed every episode (used for evaluation on the test week).
+    """
     metadata = {"render_modes": []}
 
-    def __init__(self, profile_df, config: EnvConfig = None):
+    def __init__(self, profile_df=None, config: EnvConfig = None, randomize_days: int = None):
         super().__init__()
-        self.profile = profile_df.reset_index(drop=True)
         self.config = config or EnvConfig()
-        self.max_steps = len(self.profile) - 1
+        self.randomize_days = randomize_days
+        if profile_df is None:
+            if randomize_days is None:
+                raise ValueError("Give either profile_df or randomize_days")
+            profile_df = generate_synthetic_profile(num_days=randomize_days, seed=0)
+        self._load_profile(profile_df)
 
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(1,), dtype=np.float32)
         self.observation_space = spaces.Box(
-            low=np.array([0.0, 0.0, 0.0, -1.0, -1.0], dtype=np.float32),
-            high=np.array([1.0, 10.0, 10.0, 1.0, 1.0], dtype=np.float32),
+            low=np.array([0.0, 0.0, 0.0, -1.0, -1.0, 0.0], dtype=np.float32),
+            high=np.array([1.0, 2.0, 2.0, 1.0, 1.0, 1.0], dtype=np.float32),
         )
 
         self.step_idx = 0
-        self.soc = 0.5
-        # episode-level bookkeeping used later for plots/reports
-        self.history = []
+        self.soc = self.config.initial_soc
+        self.history = []  # episode-level bookkeeping used later for plots/reports
+
+    def _load_profile(self, df):
+        self.profile = df.reset_index(drop=True)
+        # numpy copies: ~50x faster than DataFrame.iloc inside step()
+        self._hour = self.profile["hour_of_day"].to_numpy()
+        self._solar = self.profile["solar_kw"].to_numpy()
+        self._demand = self.profile["demand_kw"].to_numpy()
+        self._price = self.profile["price"].to_numpy()
+        self.max_steps = len(self.profile)
 
     def _get_obs(self):
-        row = self.profile.iloc[self.step_idx]
-        hour = row["hour_of_day"]
+        i = min(self.step_idx, self.max_steps - 1)
+        hour = self._hour[i]
         return np.array([
             self.soc,
-            row["solar_kw"],
-            row["demand_kw"],
+            self._solar[i] / SOLAR_SCALE,
+            self._demand[i] / DEMAND_SCALE,
             np.sin(2 * np.pi * hour / 24),
             np.cos(2 * np.pi * hour / 24),
+            self._price[i] / TOU_PEAK_PRICE,
         ], dtype=np.float32)
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
+        if self.randomize_days is not None:
+            new_seed = int(self.np_random.integers(0, 2**31 - 1))
+            self._load_profile(generate_synthetic_profile(num_days=self.randomize_days, seed=new_seed))
         self.step_idx = 0
-        self.soc = 0.5
+        self.soc = self.config.initial_soc
         self.history = []
         return self._get_obs(), {}
 
     def step(self, action):
-        action = float(np.clip(action[0], -1.0, 1.0))
-        was_clipped = False
+        params = self.config.battery
+        proposed = float(np.clip(np.asarray(action).reshape(-1)[0], -1.0, 1.0))
 
+        # would the agent's RAW action have broken the hard limits? (logged for both agents)
+        unsafe_proposal = is_hard_violation(predict_next_soc(self.soc, proposed, params), params)
+
+        action, was_clipped = proposed, False
         if self.config.use_safety_shield:
-            action, was_clipped = shield_action(self.soc, action, self.config.battery)
+            action, was_clipped = shield_action(self.soc, proposed, params)
 
         # --- battery physics ---
-        params = self.config.battery
         power_battery_kw = action * params.max_power_kw
-        if power_battery_kw >= 0:
-            delta_soc = (power_battery_kw * params.efficiency * params.dt_hours) / params.capacity_kwh
-        else:
-            delta_soc = (power_battery_kw / params.efficiency * params.dt_hours) / params.capacity_kwh
-        next_soc = self.soc + delta_soc
+        next_soc = predict_next_soc(self.soc, action, params)
 
-        # a violation = SOC left the safe window (should basically never happen with the shield ON)
-        violation = next_soc < params.soc_min or next_soc > params.soc_max
+        # a violation = SOC left the HARD window (should never happen with the shield ON)
+        violation = is_hard_violation(next_soc, params)
         next_soc = float(np.clip(next_soc, 0.0, 1.0))  # keep physically valid regardless
+        # if the battery physically saturated at 0% / 100%, only the energy that really moved counts
+        power_battery_kw = soc_change_to_action(next_soc - self.soc, params) * params.max_power_kw
 
         # --- power balance: grid supplies whatever solar + battery discharge can't cover ---
-        row = self.profile.iloc[self.step_idx]
-        net_load_kw = row["demand_kw"] - row["solar_kw"] + power_battery_kw
-        grid_power_kw = max(net_load_kw, 0.0)   # excess solar is simply curtailed (kept simple on purpose)
+        i = self.step_idx
+        price = self._price[i]
+        net_load_kw = self._demand[i] - self._solar[i] + power_battery_kw
+        grid_power_kw = max(net_load_kw, 0.0)   # excess solar is curtailed (no export, kept simple)
 
-        cost = grid_power_kw * self.config.grid_price_per_kwh
+        grid_cost = grid_power_kw * price * params.dt_hours
+        throughput_kwh = abs(power_battery_kw) * params.dt_hours
+        degradation_cost = throughput_kwh * self.config.degradation_cost_per_kwh
+        cost = grid_cost + degradation_cost
+
         reward = -cost
         if violation and not self.config.use_safety_shield:
             reward -= self.config.unsafe_penalty
 
         self.history.append({
-            "step": self.step_idx,
+            "step": i,
+            "hour": int(self._hour[i]),
             "soc": self.soc,
+            "proposed_action": proposed,
             "action": action,
             "was_clipped": was_clipped,
+            "unsafe_proposal": unsafe_proposal,
             "violation": violation,
+            "price": price,
+            "solar_kw": self._solar[i],
+            "demand_kw": self._demand[i],
+            "battery_kw": power_battery_kw,
             "grid_power_kw": grid_power_kw,
+            "grid_cost": grid_cost,
+            "degradation_cost": degradation_cost,
+            "throughput_kwh": throughput_kwh,
             "cost": cost,
         })
 
@@ -121,13 +165,22 @@ class MicrogridEnv(gym.Env):
         terminated = self.step_idx >= self.max_steps
         truncated = False
 
-        return self._get_obs(), reward, terminated, truncated, {"violation": violation, "was_clipped": was_clipped}
+        info = {"violation": violation, "was_clipped": was_clipped, "unsafe_proposal": unsafe_proposal,
+                "cost": cost}
+        return self._get_obs(), reward, terminated, truncated, info
 
 
-def make_env(num_days=30, use_safety_shield=True, seed=42):
-    """Convenience factory used by train.py / evaluate.py."""
+def make_env(num_days=7, use_safety_shield=True, seed=42, randomize=False, config: EnvConfig = None):
+    """
+    Convenience factory used by train.py / evaluate.py.
+      randomize=False -> fixed profile generated from `seed` (evaluation)
+      randomize=True  -> fresh random `num_days` profile every episode (training)
+    """
+    config = config or EnvConfig()
+    config.use_safety_shield = use_safety_shield
+    if randomize:
+        return MicrogridEnv(config=config, randomize_days=num_days)
     df = generate_synthetic_profile(num_days=num_days, seed=seed)
-    config = EnvConfig(use_safety_shield=use_safety_shield)
     return MicrogridEnv(df, config)
 
 

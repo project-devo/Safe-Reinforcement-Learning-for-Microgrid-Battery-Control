@@ -89,8 +89,11 @@ At every time step:
 * 🔋 Battery charge/discharge control
 * ☀️ Synthetic solar generation
 * 🏠 Synthetic household electricity demand
-* 🛡️ Rule-based Safety Shield
-* 📊 Safe RL vs Plain RL comparison
+* 🛡️ Rule-based Safety Shield with a **safety margin** (enforces 15%–90%, hard limits 10%–95%)
+* 💸 **Time-of-Use tariff** (4 / 8 / 12 Rs/kWh) + **battery degradation cost**
+* 📊 Safe RL vs Plain RL comparison, **5 seeds × 300k steps**, mean ± std
+* 🧮 Strong baselines: **No battery**, **Rule-based heuristic**, **Optimal Dynamic Programming**
+* 📉 **Training-time violation tracking** (shield ON vs OFF)
 * 📈 Evaluation plots and summary CSV
 * 🌐 Optional Streamlit dashboard
 * 💻 Standalone offline HTML dashboard
@@ -106,33 +109,43 @@ Safe-Reinforcement-Learning-for-Microgrid-Battery-Control/
 ├── data_utils.py
 ├── safety_shield.py
 ├── microgrid_env.py
+├── baselines.py
 ├── train.py
+├── plot_training.py
 ├── evaluate.py
 ├── dashboard.py
+├── build_dashboard.py
+├── dashboard_template.html
+├── dashboard.html
 ├── requirements.txt
 ├── README.md
 │
-├── frontend/
-│   ├── dashboard.html
-│   └── build_dashboard.py
+├── models/                       # ppo_{safe,unsafe}_seed{0..4}.zip
 │
 └── results/
+    ├── training_logs/            # per-seed training-time safety logs
+    ├── training_violations.png
+    ├── training_summary.csv
     ├── comparison.png
-    └── summary.csv
+    ├── tou_behaviour.png
+    ├── summary.csv
+    └── per_seed.csv
 ```
 
 ### File Description
 
 | File                          | Description                                                        |
 | ----------------------------- | ------------------------------------------------------------------ |
-| `data_utils.py`               | Generates synthetic solar generation and household demand profiles |
-| `safety_shield.py`            | Implements the rule-based battery safety layer                     |
-| `microgrid_env.py`            | Custom Gymnasium environment for the microgrid                     |
-| `train.py`                    | Trains Safe RL and Plain RL PPO agents                             |
-| `evaluate.py`                 | Evaluates trained agents and generates comparison results          |
+| `data_utils.py`               | Synthetic solar / demand profiles + Time-of-Use tariff             |
+| `safety_shield.py`            | Rule-based battery safety layer (with 5% safety margin)            |
+| `microgrid_env.py`            | Custom Gymnasium environment (ToU price + degradation cost)        |
+| `baselines.py`                | No-battery, rule-based heuristic and optimal DP controllers        |
+| `train.py`                    | Trains Safe / Plain PPO agents over several seeds (in parallel) and logs training-time violations |
+| `plot_training.py`            | Plots cumulative training-time violations, shield ON vs OFF        |
+| `evaluate.py`                 | Evaluates all controllers on unseen test weeks, mean ± std         |
 | `dashboard.py`                | Optional Streamlit dashboard for demonstration                     |
-| `frontend/dashboard.html`     | Standalone browser-based dashboard                                 |
-| `frontend/build_dashboard.py` | Regenerates the HTML dashboard using latest results                |
+| `dashboard.html`              | Standalone browser-based dashboard                                 |
+| `build_dashboard.py`          | Regenerates the HTML dashboard using latest results                |
 | `requirements.txt`            | Python dependencies required to run the project                    |
 
 ---
@@ -205,19 +218,28 @@ pip install -r requirements.txt
 
 ### Step 1 — Train the Agents
 
+Full experiment (5 seeds × 300k steps per agent, runs spread over all CPU cores, ~15 min on 4 cores):
+
+```bash
+python train.py
+```
+
 For a quick test:
 
 ```bash
-python train.py --timesteps 20000
+python train.py --timesteps 20000 --seeds 0 1
 ```
 
-For more meaningful results:
+Training saves `models/ppo_{safe,unsafe}_seed{k}.zip` and a training-time safety
+log per run in `results/training_logs/`.
+
+### Step 1b — Plot training-time violations
 
 ```bash
-python train.py --timesteps 100000
+python plot_training.py
 ```
 
-Training produces the trained RL models used for evaluation.
+This produces `results/training_violations.png` and `results/training_summary.csv`.
 
 ---
 
@@ -230,11 +252,14 @@ python evaluate.py
 This generates:
 
 ```text
-results/comparison.png
-results/summary.csv
+results/summary.csv        one row per controller (mean / std)
+results/per_seed.csv       every controller × training seed × test week
+results/comparison.png     cost bars, SOC trace, cumulative cost
+results/tou_behaviour.png  what each controller does at each hour of the day
 ```
 
-The evaluation compares the behavior and performance of the **Safe RL** and **Plain RL** agents on test data.
+All controllers (Safe RL, Plain RL, No battery, Rule-based, Optimal DP, Random)
+are evaluated on 5 unseen test weeks.
 
 ---
 
@@ -255,13 +280,13 @@ The dashboard can be used to demonstrate the project during a **viva or project 
 Generate the latest dashboard:
 
 ```bash
-python frontend/build_dashboard.py
+python build_dashboard.py
 ```
 
 Then open:
 
 ```text
-frontend/dashboard.html
+dashboard.html
 ```
 
 The dashboard works directly in a browser and does not require a server or external CDN.
@@ -332,12 +357,13 @@ This means battery safety can still be enforced even when the agent is poorly tr
 Several parameters can be modified to study system behavior:
 
 ```text
-grid_price_per_kwh
+ToU prices (data_utils.py: TOU_OFFPEAK/NORMAL/PEAK_PRICE)
+degradation_cost_per_kwh
 unsafe_penalty
+shield_soc_min / shield_soc_max (safety margin)
 battery capacity
 maximum battery power
-number of training timesteps
-number of simulated days
+number of training timesteps / seeds
 ```
 
 Changing these parameters can be useful for a **sensitivity analysis** in a B.Tech report.
@@ -386,7 +412,8 @@ Possible extensions include:
 * Add solar/load forecasting
 * Compare PPO with SAC or DDPG
 * Add more advanced safety constraints
-* Introduce real-time energy pricing
+* Introduce real-time (hourly market) energy pricing
+* Add solar export (feed-in tariff)
 * Improve the dashboard with additional experiment visualizations
 
 ---

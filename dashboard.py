@@ -52,16 +52,17 @@ row = df.iloc[step]
 col1, col2, col3, col4 = st.columns(4)
 col1.metric("Battery SOC", f"{row['soc']*100:.1f}%")
 col2.metric("Action", f"{row['action']:+.2f}")
-col3.metric("Grid power drawn (kW)", f"{row['grid_power_kw']:.2f}")
+col3.metric("Grid power drawn (kW)", f"{row['grid_power_kw']:.2f}", help=f"ToU price this hour: {row['price']:.0f} Rs/kWh")
 col4.metric("Shield intervened?", "Yes" if row["was_clipped"] else "No")
 
 st.subheader("Battery SOC over the whole test week")
 st.line_chart(df.set_index("step")["soc"])
 
-st.subheader("Cumulative grid electricity cost")
+st.subheader("Cumulative cost (grid at ToU tariff + battery degradation)")
 st.line_chart(df.set_index("step")["cost"].cumsum())
 
 st.caption(
-    "The red dashed safety bounds (10%–95% SOC) are enforced by the rule-based "
-    "safety shield before every action reaches the simulated battery."
+    "Hard safety limits are 10%–95% SOC. The rule-based safety shield enforces a "
+    "tighter 15%–90% window before every action reaches the simulated battery, "
+    "so the hard limits are never touched."
 )
