@@ -1,6 +1,6 @@
 """
-frontend/build_dashboard.py
-----------------------------
+build_dashboard.py
+------------------
 Regenerates the data shown in dashboard.html:
   1. Runs the trained "safe" PPO agent (shield ON) on the test week.
   2. Runs a random/naive policy with the shield OFF, as the honest
@@ -12,9 +12,8 @@ Regenerates the data shown in dashboard.html:
 Run this again any time you retrain the safe model, so the dashboard
 reflects your latest results:
 
-    cd safe_rl_microgrid
-    python train.py --timesteps 100000
-    python frontend/build_dashboard.py
+    python train.py
+    python build_dashboard.py
 """
 
 import json
@@ -24,7 +23,7 @@ import sys
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from evaluate import run_episode, MODELS_DIR, TEST_DAYS, TEST_SEED  # noqa: E402
 from microgrid_env import make_env  # noqa: E402
 
@@ -42,7 +41,7 @@ def compact(df: pd.DataFrame) -> dict:
 
 
 def main():
-    safe_path = os.path.join(os.path.dirname(HERE), MODELS_DIR, "ppo_safe.zip")
+    safe_path = os.path.join(HERE, MODELS_DIR, "ppo_safe.zip")
     if not os.path.exists(safe_path):
         raise FileNotFoundError("Run `python train.py` first so models/ppo_safe.zip exists.")
 

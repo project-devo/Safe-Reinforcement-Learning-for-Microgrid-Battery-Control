@@ -1,0 +1,3 @@
+agent,seeds,timesteps,training_violations_mean,training_violations_std,unsafe_proposals_mean,unsafe_proposals_std,shield_interventions_mean
+Safe RL (shield ON),5,301000,0.0,0.0,121828.0,13186.955569804579,146313.6
+Plain RL (shield OFF),5,301000,5732.0,399.5242170382166,5732.0,399.5242170382166,0.0

@@ -13,6 +13,26 @@ import numpy as np
 import pandas as pd
 
 
+# ---------------------------------------------------------------------------
+# Time-of-Use (ToU) tariff, Rs/kWh. Typical Indian-style 3-slab ToU:
+#   off-peak 22:00-06:00  -> cheap   (night)
+#   peak     17:00-22:00  -> costly  (evening demand peak)
+#   normal   rest of day
+# ---------------------------------------------------------------------------
+TOU_OFFPEAK_PRICE = 4.0
+TOU_NORMAL_PRICE = 8.0
+TOU_PEAK_PRICE = 12.0
+
+
+def tou_price(hour, offpeak=TOU_OFFPEAK_PRICE, normal=TOU_NORMAL_PRICE, peak=TOU_PEAK_PRICE):
+    """Grid price (Rs/kWh) for an hour of day (scalar or numpy array)."""
+    hour = np.asarray(hour)
+    price = np.full(hour.shape, normal, dtype=float)
+    price[(hour >= 22) | (hour < 6)] = offpeak
+    price[(hour >= 17) & (hour < 22)] = peak
+    return price if price.ndim else float(price)
+
+
 def generate_synthetic_profile(num_days: int = 30, seed: int = 42, steps_per_day: int = 24) -> pd.DataFrame:
     """
     Builds an hourly profile for `num_days` days.
@@ -22,7 +42,8 @@ def generate_synthetic_profile(num_days: int = 30, seed: int = 42, steps_per_day
     - Demand: two peaks (morning + evening, like a typical household),
       with random noise so it's not perfectly repetitive.
 
-    Returns a DataFrame with columns: hour_of_day, solar_kw, demand_kw
+    Returns a DataFrame with columns: hour_of_day, solar_kw, demand_kw, price
+    (price = Time-of-Use grid tariff in Rs/kWh for that hour)
     """
     rng = np.random.default_rng(seed)
     total_steps = num_days * steps_per_day
@@ -48,6 +69,7 @@ def generate_synthetic_profile(num_days: int = 30, seed: int = 42, steps_per_day
         "hour_of_day": hours,
         "solar_kw": solar,
         "demand_kw": demand,
+        "price": tou_price(hours),
     })
     return df
 

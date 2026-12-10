@@ -55,7 +55,7 @@ footer{font-size:.78rem;color:var(--muted);text-align:center;margin-top:8px}
     <div class="chartbox"><div id="socChart"></div></div>
     <div class="legend"><span><span class="dot" style="background:#1a9d5c"></span>Safe RL agent (shield ON)</span><span><span class="dot" style="background:#e0472c"></span>Random/naive policy (shield OFF)</span></div>
     <div class="chartbox" style="margin-top:14px"><div id="costChart"></div></div>
-    <p style="margin-top:6px">Top chart: battery SOC (dashed lines = safety limits, 10%–95%). Bottom chart: cumulative electricity bought from the grid.</p>
+    <p style="margin-top:6px">Top chart: battery SOC (dashed lines = hard safety limits 10%–95%; the shield itself enforces a tighter 15%–90% window). Bottom chart: cumulative cost (grid energy at the Time-of-Use tariff + battery degradation).</p>
   </div>
 
   <div class="card">
@@ -126,8 +126,8 @@ function renderPrecomputed(){
   const sClip = s.clipped.reduce((a,b)=>a+b,0);
   const sCost = s.cum_cost[s.cum_cost.length-1], uCost = u.cum_cost[u.cum_cost.length-1];
   document.getElementById('statBoxes').innerHTML = `
-    <div class="stat safe"><b>${sCost.toFixed(0)}</b><span>Safe RL — total grid cost</span></div>
-    <div class="stat unsafe"><b>${uCost.toFixed(0)}</b><span>Random policy — total grid cost</span></div>
+    <div class="stat safe"><b>${sCost.toFixed(0)}</b><span>Safe RL — total cost</span></div>
+    <div class="stat unsafe"><b>${uCost.toFixed(0)}</b><span>Random policy — total cost</span></div>
     <div class="stat safe"><b>${sViol}</b><span>Safe RL — SOC violations</span></div>
     <div class="stat unsafe"><b>${uViol}</b><span>Random policy — SOC violations</span></div>
     <div class="stat"><b>${sClip}</b><span>Times shield corrected an action</span></div>`;
@@ -135,7 +135,9 @@ function renderPrecomputed(){
 renderPrecomputed();
 
 // ---- Live in-browser simulator (JS port of microgrid_env.py + safety_shield.py) ----
-const cap=10, maxP=3, eff=0.95, socMin=0.10, socMax=0.95, price=8;
+const cap=10, maxP=3, eff=0.95, socMin=0.10, socMax=0.95, shMin=0.15, shMax=0.90, degCost=1.0;
+// Time-of-Use tariff (Rs/kWh): off-peak 22-06h, peak 17-22h, normal otherwise
+function priceAt(h){ h=h%24; if(h>=22||h<6) return 4; if(h>=17) return 12; return 8; }
 let soc=0.5, t=0, hist=[soc], shieldOn=true, autoTimer=null;
 
 function solarAt(h){ h=h%24; if(h<6||h>19) return 0; return Math.max(0,5*Math.exp(-((h-13)**2)/(2*3*3))); }
@@ -145,8 +147,8 @@ function shieldAction(a){
   const pw=a*maxP;
   const d = pw>=0 ? (pw*eff)/cap : (pw/eff)/cap;
   const pred = soc+d;
-  if(pred>=socMin && pred<=socMax) return {a, clipped:false};
-  const target = pred>socMax?socMax:socMin;
+  if(pred>=shMin && pred<=shMax) return {a, clipped:false};
+  const target = pred>shMax?shMax:shMin;   // shield margin: 15%-90%
   const need = target-soc;
   let p2 = need>=0 ? (need*cap)/eff : (need*cap*eff);
   let a2 = Math.max(-1,Math.min(1, p2/maxP));
@@ -164,7 +166,7 @@ function stepSim(rawAction){
   const hour = t%24;
   const net = demandAt(hour)-solarAt(hour)+pw;
   const grid = Math.max(net,0);
-  const cost = grid*price;
+  const cost = grid*priceAt(hour) + Math.abs(pw)*degCost;
   soc=next; t++;
   hist.push(soc);
   if(hist.length>200) hist.shift();
